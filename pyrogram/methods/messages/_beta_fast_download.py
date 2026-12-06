@@ -22,7 +22,7 @@ MIN_SIZE = 8 * CHUNK_SIZE
 MAX_WORKERS = 4
 CHUNKS_PER_RANGE = 4
 MAX_ATTEMPTS = 3
-CHUNK_DEADLINE = 90  # Additional bound around each subsequent chunk.
+CHUNK_DEADLINE = 60  # Bound each subsequent chunk; retain completed ranges.
 FIRST_BYTE_DEADLINE = 45  # Recover stalled DC/session warmup before the UI goes stale.
 
 
