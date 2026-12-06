@@ -1024,39 +1024,84 @@ class Client(Methods):
             dc_id = file_id.dc_id
 
             try:
-                session = self.media_sessions.get(dc_id)
-                if not session:
-                    session = self.media_sessions[dc_id] = Session(
-                        self, dc_id,
-                        await Auth(self, dc_id, await self.storage.test_mode()).create()
-                        if dc_id != await self.storage.dc_id()
-                        else await self.storage.auth_key(),
-                        await self.storage.test_mode(),
-                        is_media=True
-                    )
-                    await session.start()
-
-                    if dc_id != await self.storage.dc_id():
-                        for _ in range(3):
-                            exported_auth = await self.invoke(
-                                raw.functions.auth.ExportAuthorization(
-                                    dc_id=dc_id
-                                )
+                if beta_strict:
+                    # A first-byte watchdog can cancel Session.start() or auth
+                    # import. Never publish an uninitialized session to the
+                    # cache: subsequent range attempts must be able to reconnect.
+                    async with self.media_sessions_lock:
+                        session = self.media_sessions.get(dc_id)
+                        if session is None:
+                            session = Session(
+                                self, dc_id,
+                                await Auth(self, dc_id, await self.storage.test_mode()).create()
+                                if dc_id != await self.storage.dc_id()
+                                else await self.storage.auth_key(),
+                                await self.storage.test_mode(),
+                                is_media=True
                             )
-
                             try:
-                                await session.invoke(
-                                    raw.functions.auth.ImportAuthorization(
-                                        id=exported_auth.id,
-                                        bytes=exported_auth.bytes
+                                await session.start()
+                                if dc_id != await self.storage.dc_id():
+                                    for _ in range(3):
+                                        exported_auth = await self.invoke(
+                                            raw.functions.auth.ExportAuthorization(dc_id=dc_id),
+                                            sleep_threshold=0
+                                        )
+                                        try:
+                                            await session.invoke(
+                                                raw.functions.auth.ImportAuthorization(
+                                                    id=exported_auth.id,
+                                                    bytes=exported_auth.bytes
+                                                ),
+                                                sleep_threshold=0
+                                            )
+                                        except AuthBytesInvalid:
+                                            continue
+                                        else:
+                                            break
+                                    else:
+                                        raise AuthBytesInvalid
+                            except BaseException:
+                                try:
+                                    await session.stop()
+                                except Exception:
+                                    log.exception("Failed to clean up incomplete media session")
+                                raise
+                            self.media_sessions[dc_id] = session
+                else:
+                    session = self.media_sessions.get(dc_id)
+                    if not session:
+                        session = self.media_sessions[dc_id] = Session(
+                            self, dc_id,
+                            await Auth(self, dc_id, await self.storage.test_mode()).create()
+                            if dc_id != await self.storage.dc_id()
+                            else await self.storage.auth_key(),
+                            await self.storage.test_mode(),
+                            is_media=True
+                        )
+                        await session.start()
+
+                        if dc_id != await self.storage.dc_id():
+                            for _ in range(3):
+                                exported_auth = await self.invoke(
+                                    raw.functions.auth.ExportAuthorization(
+                                        dc_id=dc_id
                                     )
                                 )
-                            except AuthBytesInvalid:
-                                continue
+
+                                try:
+                                    await session.invoke(
+                                        raw.functions.auth.ImportAuthorization(
+                                            id=exported_auth.id,
+                                            bytes=exported_auth.bytes
+                                        )
+                                    )
+                                except AuthBytesInvalid:
+                                    continue
+                                else:
+                                    break
                             else:
-                                break
-                        else:
-                            raise AuthBytesInvalid
+                                raise AuthBytesInvalid
 
                 r = await media_invoke(session,
                     raw.functions.upload.GetFile(
