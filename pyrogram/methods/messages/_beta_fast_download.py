@@ -97,9 +97,9 @@ async def _parallel_file(client, packet, workers, *, strict_recovery=False):
                     offset=part.next_chunk, beta_strict=True
                 )) as stream:
                     while True:
+                        deadline = min(CHUNK_DEADLINE, FIRST_BYTE_DEADLINE) if part.next_chunk == 0 else CHUNK_DEADLINE
                         try:
                             if strict_recovery:
-                                deadline = min(CHUNK_DEADLINE, FIRST_BYTE_DEADLINE) if part.next_chunk == 0 else CHUNK_DEADLINE
                                 chunk = await asyncio.wait_for(stream.__anext__(), timeout=deadline)
                             else:
                                 chunk = await stream.__anext__()
