@@ -159,6 +159,37 @@ class ParallelCopyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(progress[-1], size)
             self.assertEqual(client.fallback_calls, 0)
 
+    async def test_first_byte_deadline_retries_warmup_and_downloads(self):
+        size = module.CHUNK_SIZE * 2 + 17
+        client = DummyClient(b"Z" * size)
+        self.addCleanup(client.executor.shutdown, wait=True)
+        original = client.get_file
+        warmups = 0
+        cancelled = asyncio.Event()
+
+        async def stall_warmup_once(file_id, file_size, limit, offset, **kwargs):
+            nonlocal warmups
+            if offset == 0:
+                warmups += 1
+                if warmups == 1:
+                    try:
+                        await asyncio.sleep(60)
+                    finally:
+                        cancelled.set()
+            async with contextlib.aclosing(original(file_id, file_size, limit, offset, **kwargs)) as stream:
+                async for chunk in stream:
+                    yield chunk
+
+        client.get_file = stall_warmup_once
+        with tempfile.TemporaryDirectory() as directory, patch.object(module, "FIRST_BYTE_DEADLINE", 0.05), patch.object(module, "CHUNK_DEADLINE", 5):
+            packet = (object(), directory, "warmup.bin", False, size, None, ())
+            path = await asyncio.wait_for(module.download_media_parallel(
+                client, packet, workers=2, strict_recovery=True), timeout=4)
+            self.assertTrue(cancelled.is_set())
+            self.assertEqual(warmups, 2)
+            self.assertEqual(Path(path).read_bytes(), client.data)
+            self.assertEqual(client.fallback_calls, 0)
+
     async def test_strict_chunk_deadline_resumes_after_stall(self):
         size = module.CHUNK_SIZE * 3 + 17
         client = DummyClient(b"X" * size)
