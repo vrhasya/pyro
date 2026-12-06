@@ -22,7 +22,8 @@ MIN_SIZE = 8 * CHUNK_SIZE
 MAX_WORKERS = 4
 CHUNKS_PER_RANGE = 4
 MAX_ATTEMPTS = 3
-CHUNK_DEADLINE = 90  # Additional bound around session setup and each next chunk.
+CHUNK_DEADLINE = 90  # Additional bound around each subsequent chunk.
+FIRST_BYTE_DEADLINE = 45  # Recover stalled DC/session warmup before the UI goes stale.
 
 
 class ParallelDownloadIncomplete(OSError):
@@ -98,12 +99,15 @@ async def _parallel_file(client, packet, workers, *, strict_recovery=False):
                     while True:
                         try:
                             if strict_recovery:
-                                chunk = await asyncio.wait_for(stream.__anext__(), timeout=CHUNK_DEADLINE)
+                                deadline = min(CHUNK_DEADLINE, FIRST_BYTE_DEADLINE) if part.next_chunk == 0 else CHUNK_DEADLINE
+                                chunk = await asyncio.wait_for(stream.__anext__(), timeout=deadline)
                             else:
                                 chunk = await stream.__anext__()
                         except StopAsyncIteration:
                             break
                         except asyncio.TimeoutError as exc:
+                            log.warning("Beta recovery | deadline=%ss | chunk=%s | first_byte=%s",
+                                        deadline, part.next_chunk, part.next_chunk == 0)
                             raise TimeoutError("Beta chunk deadline exceeded") from exc
                         if part.next_chunk >= part.stop:
                             raise ParallelDownloadIncomplete("Unexpected extra Telegram chunk")
