@@ -170,6 +170,39 @@ class SaveFileReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(FakeSession.instances[0].calls), 4)
         self.assertEqual(sleep.await_count, 3)
 
+    async def test_terminal_floodwait_is_inherited_by_next_file(self):
+        client = self.client()
+        FakeSession.behavior = {0: [FakeFloodWait(65)]}
+        with self.assertRaises(FakeFloodWait):
+            await save_file_module.SaveFile.save_file(client, io.BytesIO(b"a"))
+        self.assertGreater(client._upload_flood_until - client.loop.time(), 65)
+        with patch.object(save_file_module.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            await save_file_module.SaveFile.save_file(client, io.BytesIO(b"b"))
+            sleep.assert_awaited_once()
+            self.assertGreater(sleep.await_args.args[0], 65)
+        self.assertEqual(FakeSession.instances[-1].calls, [(0, 0)])
+
+    async def test_exhausted_retry_keeps_latest_deadline(self):
+        client = self.client()
+        FakeSession.behavior = {0: [FakeFloodWait(2)] * 3 + [FakeFloodWait(15)]}
+        with patch.object(save_file_module.asyncio, "sleep", new_callable=AsyncMock):
+            with self.assertRaises(FakeFloodWait):
+                await save_file_module.SaveFile.save_file(client, io.BytesIO(b"a"))
+        self.assertGreater(client._upload_flood_until - client.loop.time(), 15)
+        self.assertEqual(len(FakeSession.instances[0].calls), 4)
+
+    async def test_cooldown_isolated_per_client_and_expired_deadline_no_sleep(self):
+        first, second = self.client(), self.client()
+        FakeSession.behavior = {0: [FakeFloodWait(65)]}
+        with self.assertRaises(FakeFloodWait):
+            await save_file_module.SaveFile.save_file(first, io.BytesIO(b"a"))
+        with patch.object(save_file_module.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            await save_file_module.SaveFile.save_file(second, io.BytesIO(b"b"))
+            first._upload_flood_until = first.loop.time() - 1
+            await save_file_module.SaveFile.save_file(first, io.BytesIO(b"c"))
+            sleep.assert_not_awaited()
+        self.assertIsNot(first._upload_flood_lock, second._upload_flood_lock)
+
     async def test_one_part_repair_waits_for_acknowledgement(self):
         result = await save_file_module.SaveFile.save_file(
             self.client(), io.BytesIO(b"x" * (PART * 3)),
