@@ -2,7 +2,7 @@ name: Beta fast download - isolated tests
 
 on:
   push:
-    branches: [beta-fast-download, 'feat/beta-range-recovery-*', 'fix/beta-first-byte-stall-*']
+    branches: [beta-fast-download, 'feat/beta-range-recovery-*', 'fix/beta-first-byte-stall-*', 'fix/client-upload-cooldown-*']
   pull_request:
     branches: [beta-fast-download]
   workflow_dispatch:

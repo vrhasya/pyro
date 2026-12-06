@@ -105,21 +105,29 @@ class SaveFile:
             queue = asyncio.Queue(1)
             failures = []
             confirmed_bytes = 0
-            next_upload_at = 0.0
-            flood_lock = asyncio.Lock()
+            # Persist the server-imposed deadline across uploads on this client.
+            # Initialization has no await, so concurrent calls on the same loop
+            # share one lock and deadline.
+            if not hasattr(self, "_upload_flood_lock"):
+                self._upload_flood_lock = asyncio.Lock()
+                self._upload_flood_until = 0.0
+            flood_lock = self._upload_flood_lock
             progress_lock = asyncio.Lock()
 
             async def upload_part(session, data):
-                nonlocal next_upload_at
                 for attempt in range(4):
                     while True:
+                        if failures:
+                            raise failures[0]
                         async with flood_lock:
-                            deadline = next_upload_at
+                            deadline = self._upload_flood_until
                             delay = max(0.0, deadline - self.loop.time())
                         if delay:
                             await asyncio.sleep(delay)
+                        if failures:
+                            raise failures[0]
                         async with flood_lock:
-                            if next_upload_at <= deadline:
+                            if self._upload_flood_until <= deadline:
                                 break
                     try:
                         acknowledged = await session.invoke(data, sleep_threshold=0)
@@ -128,10 +136,13 @@ class SaveFile:
                         return
                     except (FloodWait, FloodPremiumWait) as exc:
                         wait = max(1, int(exc.value))
+                        async with flood_lock:
+                            self._upload_flood_until = max(
+                                self._upload_flood_until, self.loop.time() + wait + 1
+                            )
+                        # Even a terminal FloodWait must constrain later uploads.
                         if wait > 60 or attempt == 3:
                             raise
-                        async with flood_lock:
-                            next_upload_at = max(next_upload_at, self.loop.time() + wait + 1)
                         log.warning("Upload part flood wait: %s seconds before retry", wait)
 
             async def worker(session):
